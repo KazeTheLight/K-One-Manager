@@ -1,0 +1,162 @@
+name: K-One Manager
+on:
+  push:
+    branches: [k-one]
+    paths-ignore: ['**.md', 'docs/**', 'website/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: k-one
+jobs:
+  key:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: The signing key is the one the module expects
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          PW: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::error::the secret KEYSTORE is missing"; exit 1; }
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/k"
+          keytool -exportcert -alias "$KEY_ALIAS" -keystore "$RUNNER_TEMP/k" -storepass:env PW -file cert.der
+          rm "$RUNNER_TEMP/k"
+          grep -q "KSU_EXPECTED_SIZE ?= $(printf '0x%x' "$(stat -c %s cert.der)")$" kernel/Kbuild
+          grep -q "KSU_EXPECTED_HASH ?= $(sha256sum cert.der | cut -c1-64)$" kernel/Kbuild
+
+  gki:
+    needs: key
+    uses: ./.github/workflows/build-lkm.yml
+
+  ksuinit:
+    needs: key
+    uses: ./.github/workflows/ksuinit.yml
+
+  # Linux 7.3 and 7.4 have no prebuilt kernel to build against: build the kernel first, then the module, then boot both
+  linux:
+    needs: [key, ksuinit]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { line: '7.3', kernel: 1a244c24b0494951cdf74b3fba09b05f4baa3843, manifest: a61e9fbe8309bed5e49d01295eb8cda43b96dafd }
+          - { line: '7.4', kernel: fe0b900f55b1163e1d32d15050c68445ef6d8ee7, manifest: be1ac5972c8472f4a413c4884a92cd6aee1e1488 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          path: ksu
+      - uses: actions/download-artifact@v8
+        with:
+          name: ksuinit-aarch64
+          path: init
+      - name: Prepare
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex build-essential libdw-dev libelf-dev libssl-dev lz4 xz-utils zlib1g-dev zstd cpio rsync kmod >/dev/null
+          get() { git init -q "$1"; git -C "$1" fetch -q --depth=1 "$2" "$3"; git -C "$1" checkout -q FETCH_HEAD; }
+          M=https://github.com/KazeTheLight; mkdir -p t; cd t
+          get kernel-${{ matrix.line }} $M/android_kernel ${{ matrix.kernel }}
+          get build $M/android_manifest ${{ matrix.manifest }}
+          get tools $M/android_manifest be1ac5972c8472f4a413c4884a92cd6aee1e1488
+          get prebuilts/kernel-build-tools https://android.googlesource.com/kernel/prebuilts/build-tools 78af2daf5d9d36fc6e1ddb28ee0d7b6516709eb4
+          mkdir -p kernel_device_modules-${{ matrix.line }} vendor/mediatek/kernel_modules
+      - name: Kernel
+        run: cd t && bash build/${{ matrix.line }}/build.sh kernel
+      - name: Module, and root with and without permission in QEMU
+        run: |
+          cd t && chmod 755 ../init/ksuinit
+          OUT=$PWD/out-${{ matrix.line }} KSU_REPO=file://$GITHUB_WORKSPACE/ksu bash tools/tools/root/build.sh "$(git -C ../ksu rev-parse HEAD)" ../init/ksuinit
+          cp out-${{ matrix.line }}/root/kernelsu.ko ../linux-${{ matrix.line }}_kernelsu.ko
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.line }}
+          path: linux-${{ matrix.line }}_kernelsu.ko
+          if-no-files-found: error
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-${{ matrix.line }}
+          path: |
+            t/out-*/log
+            t/out-*/root/*.log
+            t/out-*/root/log-*.txt
+
+  app:
+    needs: [gki, ksuinit, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Name of the version
+        run: git fetch -q https://github.com/KOWX712/KernelSU tag v3.3.2 && git describe --tags
+      - uses: actions/download-artifact@v8
+        with:
+          path: in
+      - name: Put the modules in
+        run: |
+          B=userspace/ksud/bin/aarch64
+          cp in/aarch64-android*-lkm/*_kernelsu.ko in/linux-*/linux-*_kernelsu.ko $B/; cp in/ksuinit-aarch64/ksuinit $B/
+          ls -la $B; [ "$(ls $B/*_kernelsu.ko | wc -l)" = 11 ]
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r29
+      - name: ksud
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          rustup update stable && rustup target add aarch64-linux-android
+          cargo test --manifest-path userspace/ksud/Cargo.toml linux_7_is_found_by_version
+          source .github/scripts/setup-rust-build.sh aarch64-linux-android 26
+          cargo build --target aarch64-linux-android --release --manifest-path userspace/ksud/Cargo.toml
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: App
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/key"
+          export ORG_GRADLE_PROJECT_KEYSTORE_FILE=$RUNNER_TEMP/key
+          (cd manager && ./gradlew --no-configuration-cache assembleRelease)
+          python3 repack_apk.py repack -b release -t release -a arm64-v8a -K "$RUNNER_TEMP/key" -A "$ORG_GRADLE_PROJECT_KEY_ALIAS" \
+            -P "$ORG_GRADLE_PROJECT_KEYSTORE_PASSWORD" -S "$ORG_GRADLE_PROJECT_KEY_PASSWORD"
+          rm "$RUNNER_TEMP/key"
+      - name: Check and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          A=$(ls dist/*.apk); BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --verbose --print-certs "$A" | tee sig.txt
+          grep -q "SHA-256 digest: $(sed -n 's/^KSU_EXPECTED_HASH ?= //p' kernel/Kbuild)" sig.txt
+          "$BT/aapt2" dump badging "$A" | grep -E "^package|application-label:|native-code"
+          "$BT/aapt2" dump badging "$A" | grep -q "name='io.github.kazethelight.kone'"
+          mkdir out; cp "$A" out/; for f in in/linux-*/*.ko in/aarch64-android*-lkm/*_kernelsu.ko; do cp "$f" out/; done
+          (cd out && sha256sum * > sha256.txt && cat sha256.txt)
+          V=$((30000 + $(git rev-list --count HEAD)))
+          cat > notes.md <<N
+          K-One Manager $V, built from $GITHUB_SHA.
+
+          Install the APK, then patch the original init_boot.img of your ROM with it. Modules inside: all GKI kernels from 5.10 to 6.18, Linux 7.3 and 7.4.
+
+          - The 7.3 and 7.4 modules were tested in QEMU with K-One-Kernel 7.3.11 and 7.4.0. On other 7.x kernels they may not boot.
+          - The GKI modules are built the way KowSU builds them. They were not tested here.
+          - Keep the original init_boot.img: flashing it back removes root.
+
+          Based on KowSU by KOWX712 and KernelSU by weishu and contributors.
+          N
+          gh release create "k-one-$V" out/* --target "$GITHUB_SHA" --title "K-One Manager $V" --notes-file notes.md --prerelease=false

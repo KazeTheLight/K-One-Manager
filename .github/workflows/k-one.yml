@@ -63,7 +63,7 @@ jobs:
           M=https://github.com/KazeTheLight; mkdir -p t; cd t
           get kernel-${{ matrix.line }} $M/android_kernel ${{ matrix.kernel }}
           get build $M/android_manifest ${{ matrix.manifest }}
-          get tools $M/android_manifest be1ac5972c8472f4a413c4884a92cd6aee1e1488
+          get tools $M/android_manifest 17370a36c56a5331e6de202340a096d557c5a227
           get prebuilts/kernel-build-tools https://android.googlesource.com/kernel/prebuilts/build-tools 78af2daf5d9d36fc6e1ddb28ee0d7b6516709eb4
           mkdir -p kernel_device_modules-${{ matrix.line }} vendor/mediatek/kernel_modules
       - name: Kernel

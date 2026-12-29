@@ -183,12 +183,12 @@ $(info -- KSU_NEW_DCACHE_FLUSH: $(KSU_NEW_DCACHE_FLUSH))
 
 KSU_IS_PR_BUILD ?= 0
 ifeq ($(KSU_IS_PR_BUILD),0)
-KSU_PACKAGE_NAME ?= com.kowx712.supermanager
+KSU_PACKAGE_NAME ?= io.github.kazethelight.kone
 else
-KSU_PACKAGE_NAME ?= com.kowx712.supermanager
+KSU_PACKAGE_NAME ?= io.github.kazethelight.kone
 endif
-KSU_EXPECTED_SIZE ?= 0x375
-KSU_EXPECTED_HASH ?= 484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588
+KSU_EXPECTED_SIZE ?= 0x4da
+KSU_EXPECTED_HASH ?= 906ca5aca5e48051001671bc31c50ab6c618b3fef5899184b5d99e8fe1f4c74f
 
 $(info -- KernelSU Manager package name: $(KSU_PACKAGE_NAME))
 $(info -- KernelSU Manager signature size: $(KSU_EXPECTED_SIZE))

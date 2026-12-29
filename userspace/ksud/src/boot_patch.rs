@@ -68,6 +68,9 @@ mod android {
     }
 
     fn parse_kmi(version: &str) -> Result<String> {
+        if let Some(kmi) = super::linux_kmi(version) {
+            return Ok(kmi);
+        }
         let re = Regex::new(r"(.* )?(\d+\.\d+)(\S+)?(android\d+)(?:-(\d+))?(.*)")?;
         let cap = re
             .captures(version)
@@ -358,6 +361,14 @@ pub fn format_kmi(android_version: &str, kernel_version: &str, generation: Optio
     }
 }
 
+/// Linux 7.3 and 7.4 have no stable KMI yet. Their modules are named after the
+/// Linux version alone, whatever the name of the kernel is.
+fn linux_kmi(version: &str) -> Option<String> {
+    let re = Regex::new(r"(?:^|\s)(7\.[34])\.\d+-\S").ok()?;
+    let version = re.captures(version)?.get(1)?.as_str();
+    Some(format!("linux-{version}"))
+}
+
 pub fn parse_kmi(buffer: &[u8]) -> Result<String> {
     let re = Regex::new(r"(\d+\.\d+)(?:\S+)?(android\d+)(?:-(\d+))?")
         .context("Failed to compile regex")?;
@@ -376,6 +387,11 @@ pub fn parse_kmi(buffer: &[u8]) -> Result<String> {
         .find_map(|(i, _)| {
             let a = &buffer[i..buffer.len().min(i + 100)];
             if let Some(e) = a.iter().position(|c| *c == 0)
+                && let Ok(s) = std::str::from_utf8(&a[..e])
+                && let Some(kmi) = linux_kmi(s)
+            {
+                Some(kmi)
+            } else if let Some(e) = a.iter().position(|c| *c == 0)
                 && let Ok(s) = std::str::from_utf8(&a[..e])
                 && let Some(caps) = re.captures(s)
                 && let (Some(kernel_version), Some(android_version)) = (caps.get(1), caps.get(2))
@@ -730,6 +746,13 @@ pub fn patch(args: BootPatchArgs) -> Result<()> {
                 #[cfg(target_os = "android")]
                 match get_current_kmi() {
                     Ok(value) => {
+                        let uname = rustix::system::uname();
+                        let release = uname.release().to_string_lossy();
+                        if value.starts_with("linux-") && !release.contains("K-One-Kernel") {
+                            println!("- WARNING: {value} has no stable KMI. The module was built");
+                            println!("- for K-One-Kernel and may not boot on {release}.");
+                            println!("- Keep the original image to flash it back.");
+                        }
                         return Ok(value);
                     }
                     Err(e) => {
@@ -1170,6 +1193,26 @@ fn rebuild_without_ksu(
 
 #[cfg(test)]
 mod block_modules_tests {
+    #[test]
+    fn linux_7_is_found_by_version() {
+        for (release, kmi) in [
+            ("7.4.0-K-One-Kernel", Some("linux-7.4")),
+            ("7.3.11-K-One-Kernel", Some("linux-7.3")),
+            ("7.3.6-android18-1-g0123", Some("linux-7.3")),
+            ("vermagic:       7.4.0-other SMP preempt", Some("linux-7.4")),
+            ("6.18.65-android17-6-g0123", None),
+            ("6.6.127-android15-8-g0123", None),
+            ("17.3.1-x", None),
+            ("7.5.0-x", None),
+        ] {
+            assert_eq!(super::linux_kmi(release).as_deref(), kmi, "{release}");
+        }
+        let kernel = |s: &str| [b"\x01\x02\0", s.as_bytes(), b"\0\0\0"].concat();
+        let find = |s: &str| super::parse_kmi(&kernel(s)).unwrap();
+        assert_eq!(find("Linux version 7.4.0-K-One-Kernel (a@b)"), "linux-7.4");
+        assert_eq!(find("6.6.127-android15-8-g0123"), "android15-6.6");
+        assert_eq!(find("6.18.65-android17-6-g0123"), "android17-6.18-kg6");
+    }
     use super::*;
 
     #[test]

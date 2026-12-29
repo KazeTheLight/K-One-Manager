@@ -15,11 +15,9 @@ import me.weishu.kernelsu.ui.util.AppInfo
 fun AboutScreen() {
     val navigator = LocalNavigator.current
     val uriHandler = LocalUriHandler.current
-    val htmlString = stringResource(
-        id = R.string.about_source_code,
-        "<b><a href=\"https://github.com/KOWX712/KernelSU\">GitHub</a></b>",
-        "<b><a href=\"https://t.me/kowsu_build\">Telegram</a></b>"
-    )
+    val htmlString = "K-One Manager: <b><a href=\"https://github.com/KazeTheLight/K-One-Manager\">GitHub</a></b><br/>" +
+        "Based on <b><a href=\"https://github.com/KOWX712/KernelSU\">KowSU</a></b> and " +
+        "<b><a href=\"https://github.com/tiann/KernelSU\">KernelSU</a></b>"
     val state = AboutUiState(
         title = stringResource(R.string.about),
         appName = AppInfo.appName(),
